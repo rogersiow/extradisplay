@@ -55,15 +55,40 @@ python server.py 9000     # custom port
 Then open `http://<your-ip>:<port>` on the second device, enter the host:port in
 the launch screen, and tap **▶ Start**.
 
+## Extend vs. mirror
+
+By default ExtraDisplay *captures an existing monitor* — so out of the box it
+**mirrors** your main screen. To get a true **extended** desktop (a separate
+space you drag windows onto), the host OS needs a real second display to render
+onto. Two ways:
+
+- **Hardware** — plug in a headless HDMI/USB-C "dummy plug" (~$10). It shows up
+  as a second monitor; pick it in the launcher's **Display to stream** dropdown.
+- **Software (macOS)** — build the bundled virtual-display helper:
+
+  ```bash
+  cd virtualdisplay && ./build.sh
+  ```
+
+  Then in the launcher tick **Create virtual display**, choose the new display in
+  **Display to stream**, and press **Start**. See
+  [`virtualdisplay/README.md`](virtualdisplay/README.md) — it uses a private
+  macOS API and is for local use on your own Mac.
+
+This is what makes the *parked-car second monitor* setup work: a virtual display
+sized for the car screen (1920×1200), streamed over Wi-Fi to the car's browser.
+
 ## Features
 
 | Feature | Detail |
 |---|---|
 | Desktop launcher | One-window `app.py` — Start/Stop, live server status, copyable address, port + touch toggles |
+| Display picker | Choose which monitor to stream right in the launcher |
+| Virtual display (macOS) | Create a software-only extended desktop to stream (`virtualdisplay/`) |
 | Screen streaming | JPEG frames over WebSocket, ~15 fps |
 | Touch → mouse | Tap, drag, scroll forwarded to the host |
 | Keyboard | Physical keyboard (desktop) + on-screen keyboard button (mobile) |
-| Multi-monitor | Set `MONITOR_INDEX` in `server.py` to choose which screen to stream |
+| Multi-monitor | Pick a display in the launcher, or set `MONITOR_INDEX` in `server.py` |
 | Quality/FPS | Tune `JPEG_QUALITY` and `FRAME_RATE` in `server.py` |
 
 ## Configuration

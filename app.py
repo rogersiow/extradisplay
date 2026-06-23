@@ -11,10 +11,20 @@ The heavy lifting (screen capture, WebSocket streaming, input replay) lives in
 server.py; this module is just the GUI wrapper around it.
 """
 
+import os
+import subprocess
+from pathlib import Path
+
 import tkinter as tk
 from tkinter import font as tkfont
+from tkinter import ttk
 
 import server
+
+# Path to the compiled macOS virtual-display helper (built via
+# virtualdisplay/build.sh). Absent until the user builds it.
+VD_BINARY = Path(__file__).resolve().parent / "virtualdisplay" / "virtualdisplay"
+VD_WIDTH, VD_HEIGHT = 1920, 1200   # Tesla Model 3/Y center-screen size
 
 # ── Palette (kept close to the macOS look in the demo) ───────────────────────
 BG        = "#ECECEC"   # window background
@@ -81,11 +91,14 @@ class ExtraDisplayApp:
         self.root = root
         self.srv = server.ScreenServer()
 
+        self._vd_proc: subprocess.Popen | None = None
+        self.monitor_indices: list[int] = [1]
+
         root.title("ExtraDisplay 1.0")
         root.configure(bg=BG)
         root.resizable(False, False)
         try:
-            root.geometry("440x340")
+            root.geometry("440x470")
         except tk.TclError:
             pass
 
@@ -96,11 +109,37 @@ class ExtraDisplayApp:
         tk.Label(card, text="ExtraDisplay", bg=CARD, fg=TEXT,
                  font=("Helvetica", 17, "bold")).pack(anchor="w", padx=22, pady=(20, 0))
         tk.Label(card, text="Stream extended display to web browser over Wi-Fi.",
-                 bg=CARD, fg=MUTED, font=("Helvetica", 11)).pack(anchor="w", padx=22, pady=(2, 16))
+                 bg=CARD, fg=MUTED, font=("Helvetica", 11)).pack(anchor="w", padx=22, pady=(2, 14))
+
+        # Display picker: which monitor to stream
+        pick = tk.Frame(card, bg=CARD)
+        pick.pack(fill="x", padx=22)
+        tk.Label(pick, text="Display to stream", bg=CARD, fg=MUTED,
+                 font=("Helvetica", 11)).pack(side="left")
+        self.monitor_box = ttk.Combobox(pick, state="readonly", width=22,
+                                        font=("Helvetica", 11))
+        self.monitor_box.pack(side="left", padx=(8, 6))
+        self.refresh_btn = tk.Button(pick, text="⟳", command=self._refresh_monitors,
+                                     relief="flat", bg="#e6e6e9", fg=TEXT, bd=0,
+                                     font=("Helvetica", 11), cursor="hand2",
+                                     padx=8, pady=1, highlightthickness=0)
+        self.refresh_btn.pack(side="left")
+
+        # Virtual display: create an extended desktop just for the car/tablet
+        vd = tk.Frame(card, bg=CARD)
+        vd.pack(fill="x", padx=22, pady=(10, 0))
+        self.vd_enabled = tk.BooleanVar(value=False)
+        self.vd_check = tk.Checkbutton(
+            vd, text=f"Create virtual display ({VD_WIDTH}×{VD_HEIGHT})",
+            variable=self.vd_enabled, command=self._toggle_vd, bg=CARD, fg=TEXT,
+            activebackground=CARD, font=("Helvetica", 11), highlightthickness=0, bd=0)
+        self.vd_check.pack(anchor="w")
+        self.vd_hint = tk.Label(vd, text="", bg=CARD, fg=MUTED, font=("Helvetica", 9))
+        self.vd_hint.pack(anchor="w")
 
         # Start / Stop pill button
         self.btn = PillButton(card, "▶  Start", BLUE, BLUE_DK, self.toggle)
-        self.btn.pack(pady=(2, 12))
+        self.btn.pack(pady=(14, 12))
 
         # Status dot + text
         status = tk.Frame(card, bg=CARD)
@@ -153,6 +192,8 @@ class ExtraDisplayApp:
                        bd=0).pack(side="right")
 
         self._sync_port_field()
+        self._refresh_monitors()
+        self._init_vd_control()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ── helpers ──────────────────────────────────────────────────────────────
@@ -175,6 +216,76 @@ class ExtraDisplayApp:
         except ValueError:
             return DEFAULT_PORT
 
+    # ── display selection ──────────────────────────────────────────────────────
+    def _refresh_monitors(self, select_last: bool = False):
+        monitors = server.list_monitors()
+        self.monitor_indices = [idx for idx, _ in monitors]
+        labels = [label for _, label in monitors]
+        prev = self.monitor_box.current()
+        self.monitor_box.configure(values=labels)
+        if select_last or prev < 0 or prev >= len(labels):
+            self.monitor_box.current(len(labels) - 1 if select_last else 0)
+        else:
+            self.monitor_box.current(prev)
+
+    def _selected_monitor_index(self) -> int:
+        i = self.monitor_box.current()
+        if 0 <= i < len(self.monitor_indices):
+            return self.monitor_indices[i]
+        return 1
+
+    # ── virtual display (macOS helper) ─────────────────────────────────────────
+    def _vd_available(self) -> bool:
+        return VD_BINARY.exists() and os.access(VD_BINARY, os.X_OK)
+
+    def _init_vd_control(self):
+        if self._vd_available():
+            self.vd_hint.configure(text="Adds a software-only screen to extend onto.")
+        else:
+            self.vd_check.configure(state="disabled")
+            self.vd_hint.configure(
+                text="Build virtualdisplay/ first (see virtualdisplay/README.md).")
+
+    def _toggle_vd(self):
+        if self.vd_enabled.get():
+            self._start_vd()
+        else:
+            self._stop_vd()
+
+    def _start_vd(self):
+        if self._vd_proc is not None:
+            return
+        try:
+            self._vd_proc = subprocess.Popen(
+                [str(VD_BINARY), "--width", str(VD_WIDTH), "--height", str(VD_HEIGHT)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as exc:
+            self.vd_enabled.set(False)
+            self.vd_hint.configure(text=f"Could not start helper: {exc}", fg=RED)
+            return
+        self.vd_hint.configure(text="Virtual display active — select it below.", fg=MUTED)
+        # Give macOS a moment to register the new display, then pick it.
+        self.root.after(1500, lambda: self._refresh_monitors(select_last=True))
+
+    def _stop_vd(self):
+        if self._vd_proc is not None:
+            self._vd_proc.terminate()
+            try:
+                self._vd_proc.wait(timeout=3)
+            except Exception:
+                self._vd_proc.kill()
+            self._vd_proc = None
+        self.vd_hint.configure(text="Adds a software-only screen to extend onto.", fg=MUTED)
+        self.root.after(800, self._refresh_monitors)
+
+    def _set_config_state(self, enabled: bool):
+        state = "readonly" if enabled else "disabled"
+        self.monitor_box.configure(state=state)
+        btn_state = "normal" if enabled else "disabled"
+        self.refresh_btn.configure(state=btn_state)
+        if self._vd_available():
+            self.vd_check.configure(state=btn_state)
+
     # ── start / stop ─────────────────────────────────────────────────────────
     def toggle(self):
         if self.srv.running:
@@ -185,7 +296,8 @@ class ExtraDisplayApp:
     def start(self):
         port = self._current_port()
         try:
-            self.srv.start(port=port, enable_touch=self.touch_enabled.get())
+            self.srv.start(port=port, enable_touch=self.touch_enabled.get(),
+                           monitor_index=self._selected_monitor_index())
         except Exception as exc:  # pragma: no cover - surfaced in the status line
             self.status_text.configure(text=f"Failed: {exc}", fg=RED)
             return
@@ -196,6 +308,8 @@ class ExtraDisplayApp:
         self.addr_var.set(server.address_for(port))
         # Insert the address row just above the options row.
         self.addr_frame.pack(fill="x", padx=22, pady=(14, 4), before=self.opts)
+        self._set_config_state(False)
+        self.port_entry.configure(state="disabled")
 
     def stop(self):
         self.srv.stop()
@@ -203,6 +317,8 @@ class ExtraDisplayApp:
         self._draw_dot(GREY)
         self.status_text.configure(text="Server stopped", fg=MUTED)
         self.addr_frame.pack_forget()
+        self._set_config_state(True)
+        self._sync_port_field()
 
     def copy_address(self):
         addr = self.addr_var.get()
@@ -216,6 +332,7 @@ class ExtraDisplayApp:
     def on_close(self):
         try:
             self.srv.stop()
+            self._stop_vd()
         finally:
             self.root.destroy()
 

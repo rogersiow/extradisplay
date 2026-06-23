@@ -355,6 +355,22 @@ def address_for(port: int) -> str:
     return f"http://{ip}" if port == 80 else f"http://{ip}:{port}"
 
 
+def list_monitors() -> list[tuple[int, str]]:
+    """Enumerate streamable displays as (mss_index, label) pairs.
+
+    mss exposes monitors[0] as the union of all screens and monitors[1:] as the
+    individual displays, which is the indexing MONITOR_INDEX uses.
+    """
+    try:
+        with mss.mss() as sct:
+            mons = sct.monitors
+        out = [(i, f"Display {i}  ({m['width']}×{m['height']})")
+               for i, m in enumerate(mons[1:], start=1)]
+        return out or [(1, "Primary display")]
+    except Exception:
+        return [(1, "Primary display")]
+
+
 # ── Embeddable server controller ──────────────────────────────────────────────
 # Lets the desktop GUI start/stop the streaming server in a background thread
 # without blocking the UI event loop.
@@ -368,13 +384,16 @@ class ScreenServer:
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, port: int = 8080, enable_touch: bool = True) -> None:
+    def start(self, port: int = 8080, enable_touch: bool = True,
+              monitor_index: int | None = None) -> None:
         """Spin up uvicorn on a daemon thread. No-op if already running."""
         if self.running:
             return
 
-        global ENABLE_TOUCH
+        global ENABLE_TOUCH, MONITOR_INDEX
         ENABLE_TOUCH = enable_touch
+        if monitor_index is not None:
+            MONITOR_INDEX = monitor_index
 
         config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning")
         self._server = uvicorn.Server(config)
