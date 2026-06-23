@@ -20,29 +20,46 @@ Stream your Mac/PC screen to any browser over Wi-Fi and use a tablet or phone as
 pip install -r requirements.txt
 ```
 
-**2. Start the server**
+**2. Launch the app**
+
+```bash
+python app.py
+```
+
+A small window opens (the **ExtraDisplay** launcher). Click **▶ Start** — the
+status turns to *Server ready* and the window shows the address to open on your
+other device, e.g. `http://192.168.1.42`. Use the **Copy** button to grab it.
+
+Two toggles:
+
+- **Use default port** — serves on port `80` so the address has no `:port`
+  suffix (binding port 80 may need elevated privileges; uncheck it to pick any
+  other port, e.g. `8080`).
+- **Enable touch** — when off, the second screen is view-only; when on, taps and
+  the keyboard are forwarded to this computer.
+
+**3. Open the address on your tablet / car browser**
+
+Navigate to the address shown in the launcher. The screen appears full-bleed and
+you can touch to control the host.
+
+### Headless / CLI alternative
+
+No GUI? Run the streaming server directly:
 
 ```bash
 python server.py          # default port 8080
 python server.py 9000     # custom port
 ```
 
-You'll see:
-
-```
-ExtraDisplay running at http://192.168.1.42:8080
-Open that URL in your tablet / second screen browser
-```
-
-**3. Open the URL on your tablet**
-
-Navigate to `http://192.168.1.42:8080` (use the IP shown in your terminal).  
-Enter the host:port in the launch screen and tap **▶ Start**.
+Then open `http://<your-ip>:<port>` on the second device, enter the host:port in
+the launch screen, and tap **▶ Start**.
 
 ## Features
 
 | Feature | Detail |
 |---|---|
+| Desktop launcher | One-window `app.py` — Start/Stop, live server status, copyable address, port + touch toggles |
 | Screen streaming | JPEG frames over WebSocket, ~15 fps |
 | Touch → mouse | Tap, drag, scroll forwarded to the host |
 | Keyboard | Physical keyboard (desktop) + on-screen keyboard button (mobile) |

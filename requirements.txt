@@ -1,3 +1,6 @@
+# The desktop launcher (app.py) uses Tkinter, which ships with the standard
+# CPython installers (python.org / macOS / Windows). On some Linux distros it
+# is a separate package, e.g. `apt install python3-tk`.
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
 websockets==13.1

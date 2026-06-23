@@ -14,8 +14,10 @@ import json
 import logging
 import socket
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import mss
 import uvicorn
@@ -23,6 +25,11 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
+
+# Resolve paths relative to this file so the server works no matter what the
+# current working directory is (e.g. when launched from the desktop GUI).
+BASE_DIR   = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,6 +44,10 @@ FRAME_RATE    = 15    # target FPS sent to the browser
 JPEG_QUALITY  = 60    # 1–95; lower = smaller/faster, higher = sharper
 MONITOR_INDEX = 1     # 0 = all monitors combined, 1 = primary, 2 = secondary …
 MAX_WIDTH     = 1920  # downscale frames wider than this (saves bandwidth)
+
+# When False, the host ignores incoming touch/mouse/keyboard events and the
+# tablet acts as a view-only screen. Toggled by the desktop GUI's "Enable touch".
+ENABLE_TOUCH  = True
 
 # ── Input-control backend (optional) ─────────────────────────────────────────
 # The server streams video regardless; input forwarding needs a display server.
@@ -214,13 +225,12 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="ExtraDisplay", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    with open("static/index.html") as f:
-        return HTMLResponse(f.read())
+    return HTMLResponse((STATIC_DIR / "index.html").read_text())
 
 
 @app.get("/api/info")
@@ -296,6 +306,10 @@ async def ws_input(websocket: WebSocket):
             ev = json.loads(await websocket.receive_text())
             t  = ev.get("type")
 
+            # View-only mode: keep the socket alive but drop every event.
+            if not ENABLE_TOUCH:
+                continue
+
             # Client sends pixel coords relative to the displayed image size
             nx = ev.get("x", 0)
             ny = ev.get("y", 0)
@@ -333,6 +347,49 @@ def _local_ip() -> str:
         return ip
     except Exception:
         return "127.0.0.1"
+
+
+def address_for(port: int) -> str:
+    """The URL a second device should open. Port 80 is left implicit."""
+    ip = _local_ip()
+    return f"http://{ip}" if port == 80 else f"http://{ip}:{port}"
+
+
+# ── Embeddable server controller ──────────────────────────────────────────────
+# Lets the desktop GUI start/stop the streaming server in a background thread
+# without blocking the UI event loop.
+
+class ScreenServer:
+    def __init__(self):
+        self._server: uvicorn.Server | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, port: int = 8080, enable_touch: bool = True) -> None:
+        """Spin up uvicorn on a daemon thread. No-op if already running."""
+        if self.running:
+            return
+
+        global ENABLE_TOUCH
+        ENABLE_TOUCH = enable_touch
+
+        config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning")
+        self._server = uvicorn.Server(config)
+        # uvicorn only installs signal handlers on the main thread, so running
+        # here is safe; we drive shutdown via the should_exit flag below.
+        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self._server = None
+        self._thread = None
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
